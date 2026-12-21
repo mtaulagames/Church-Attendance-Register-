@@ -1,3 +1,4 @@
+
 "use strict";
 
 /* =====================================================
@@ -16,6 +17,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 let db = loadDatabase();
 let scanner = null;
 let scannerRunning = false;
+let scannerStarting = false;
 let currentQrMember = null;
 let reportData = [];
 let lastScan = { value: "", time: 0 };
@@ -271,7 +273,9 @@ $("removeChurchLogo").addEventListener("click", () => {
 ===================================================== */
 
 function showPage(pageName) {
-  if (scannerRunning && pageName !== "scanner") stopScanner();
+  if (scannerRunning && pageName !== "scanner") {
+    stopScanner();
+  }
 
   document.querySelectorAll(".page").forEach(page => {
     page.classList.remove("active");
@@ -681,29 +685,164 @@ $("manualScanForm").addEventListener("submit", event => {
   if (recordAttendance(value)) $("manualQrValue").value = "";
 });
 
-/* CAMERA SCANNER */
+/* =====================================================
+   CAMERA SCANNER
+   Improved camera permission and camera selection
+===================================================== */
+
+function getCameraErrorMessage(error) {
+  const name = error?.name || "";
+  const message = String(error?.message || "").toLowerCase();
+
+  if (
+    name === "NotAllowedError" ||
+    name === "PermissionDeniedError" ||
+    name === "SecurityError"
+  ) {
+    return "Camera permission denied. Allow camera access for this app in Android settings.";
+  }
+
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+    return "No camera was found on this device.";
+  }
+
+  if (
+    name === "NotReadableError" ||
+    name === "TrackStartError"
+  ) {
+    return "The camera is busy or being used by another application. Close other camera apps and try again.";
+  }
+
+  if (
+    name === "OverconstrainedError" ||
+    name === "ConstraintNotSatisfiedError"
+  ) {
+    return "The selected camera does not support the requested settings. Try again.";
+  }
+
+  if (
+    message.includes("permission") ||
+    message.includes("denied")
+  ) {
+    return "Camera permission was denied. Allow camera access for this app.";
+  }
+
+  if (
+    message.includes("secure") ||
+    message.includes("https")
+  ) {
+    return "Camera access requires a secure HTTPS connection.";
+  }
+
+  return "Could not start camera. Check camera permission and try again.";
+}
 
 async function startScanner() {
-  if (scannerRunning) return;
-
-  if (!window.Html5Qrcode) {
-    showToast("Scanner library unavailable. Connect to the internet.");
-    return;
-  }
+  if (scannerRunning || scannerStarting) return;
 
   if (!getSessionKey()) {
     showToast("Enter service name and date first.");
     return;
   }
 
-  scanner = new Html5Qrcode("reader");
+  if (!window.Html5Qrcode) {
+    $("scannerStatus").textContent =
+      "QR scanner library is unavailable. Connect to the internet and try again.";
+
+    showToast("Scanner library unavailable. Connect to the internet.");
+    return;
+  }
+
+  if (window.isSecureContext === false) {
+    $("scannerStatus").textContent =
+      "Camera access requires a secure HTTPS connection.";
+
+    showToast("Open the app using its HTTPS address.");
+    return;
+  }
+
+  if (
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.getUserMedia !== "function"
+  ) {
+    $("scannerStatus").textContent =
+      "This application cannot access the camera. Check Android app camera permissions.";
+
+    showToast("Camera access is unavailable in this app.");
+    return;
+  }
+
+  scannerStarting = true;
+
+  $("scannerStatus").textContent = "Requesting camera permission...";
+
+  let permissionStream = null;
 
   try {
+    /*
+      First request camera permission directly.
+      This helps Android identify the camera permission
+      request before the QR scanner starts.
+    */
+
+    permissionStream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: {
+          ideal: "environment"
+        }
+      },
+      audio: false
+    });
+
+    /*
+      Release the temporary camera stream.
+      Html5Qrcode will open the camera separately.
+    */
+
+    permissionStream.getTracks().forEach(track => {
+      track.stop();
+    });
+
+    permissionStream = null;
+
+    $("scannerStatus").textContent = "Detecting available cameras...";
+
+    /*
+      Find available cameras and select the rear camera
+      when its label is available.
+    */
+
+    let selectedCamera = null;
+
+    try {
+      const cameras = await Html5Qrcode.getCameras();
+
+      if (cameras && cameras.length) {
+        selectedCamera =
+          cameras.find(camera =>
+            /back|rear|environment|world/i.test(camera.label)
+          ) || cameras[cameras.length - 1];
+      }
+    } catch (cameraError) {
+      console.warn("Could not enumerate cameras:", cameraError);
+    }
+
+    scanner = new Html5Qrcode("reader");
+
+    $("scannerStatus").textContent = "Starting camera...";
+
+    const cameraConfig = selectedCamera
+      ? selectedCamera.id
+      : { facingMode: "environment" };
+
     await scanner.start(
-      { facingMode: "environment" },
+      cameraConfig,
       {
         fps: 10,
-        qrbox: { width: 230, height: 230 }
+        qrbox: {
+          width: 230,
+          height: 230
+        }
       },
       decodedText => {
         const now = Date.now();
@@ -711,36 +850,84 @@ async function startScanner() {
         if (
           decodedText === lastScan.value &&
           now - lastScan.time < 3000
-        ) return;
+        ) {
+          return;
+        }
 
-        lastScan = { value: decodedText, time: now };
+        lastScan = {
+          value: decodedText,
+          time: now
+        };
+
         recordAttendance(decodedText);
       },
       () => {}
     );
 
     scannerRunning = true;
-    $("scannerStatus").textContent = "Camera scanner is running.";
+
+    $("scannerStatus").textContent =
+      "Camera scanner is running. Point the camera at a member QR code.";
+
   } catch (error) {
-    console.error(error);
-    $("scannerStatus").textContent = "Could not start camera. Check camera permission.";
-    showToast("Camera could not start.");
+    console.error("Camera scanner error:", error);
+
+    if (permissionStream) {
+      permissionStream.getTracks().forEach(track => {
+        track.stop();
+      });
+      permissionStream = null;
+    }
+
+    if (scanner) {
+      try {
+        await scanner.clear();
+      } catch (clearError) {
+        console.warn("Scanner cleanup error:", clearError);
+      }
+    }
+
+    scanner = null;
+    scannerRunning = false;
+
+    const errorMessage = getCameraErrorMessage(error);
+
+    $("scannerStatus").textContent = errorMessage;
+    showToast("Camera could not start. Check camera permission.");
+  } finally {
+    scannerStarting = false;
   }
 }
 
 async function stopScanner() {
-  if (!scanner || !scannerRunning) return;
-
-  try {
-    await scanner.stop();
-    await scanner.clear();
-  } catch (error) {
-    console.error(error);
+  if (scannerStarting) {
+    $("scannerStatus").textContent =
+      "Camera is still starting. Please wait before stopping.";
+    return;
   }
 
-  scannerRunning = false;
-  scanner = null;
-  $("scannerStatus").textContent = "Scanner is stopped.";
+  if (!scanner) {
+    scannerRunning = false;
+    $("scannerStatus").textContent = "Scanner is stopped.";
+    return;
+  }
+
+  try {
+    if (scannerRunning) {
+      await scanner.stop();
+    }
+
+    await scanner.clear();
+
+  } catch (error) {
+    console.error("Error stopping scanner:", error);
+
+  } finally {
+    scannerRunning = false;
+    scanner = null;
+
+    $("scannerStatus").textContent = "Scanner is stopped.";
+  }
 }
 
 $("startScanner").addEventListener("click", startScanner);
