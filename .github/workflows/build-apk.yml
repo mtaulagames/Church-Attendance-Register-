@@ -1,0 +1,83 @@
+
+name: Build Church Attendance Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Prepare Capacitor configuration
+        run: |
+          cat > package.json <<'EOF'
+          {
+            "name": "church-attendance-register",
+            "version": "1.0.0",
+            "private": true,
+            "description": "Church Attendance Register Android App"
+          }
+          EOF
+
+          cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "com.mtaulagames.churchattendance",
+            "appName": "Church Attendance Register",
+            "webDir": "www"
+          }
+          EOF
+
+      - name: Prepare application files
+        run: |
+          mkdir -p www
+          cp index.html style.css app.js manifest.json service-worker.js church-register.svg www/
+
+          sed -i 's#icons/church-register.svg#church-register.svg#g' www/manifest.json
+          sed -i 's#./icons/church-register.svg#./church-register.svg#g' www/service-worker.js
+
+      - name: Install Capacitor
+        run: |
+          npm install @capacitor/core@^8 @capacitor/cli@^8 @capacitor/android@^8
+
+      - name: Generate Android project
+        run: npx cap add android
+
+      - name: Synchronize Android application
+        run: npx cap sync android
+
+      - name: Build Android APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Church-Attendance-Register-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
