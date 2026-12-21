@@ -1,0 +1,20 @@
+{
+  "id": "./",
+  "name": "Church Attendance Register",
+  "short_name": "Church Register",
+  "description": "Church member registration and attendance management.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f3f6fa",
+  "theme_color": "#102c46",
+  "icons": [
+    {
+      "src": "icons/church-register.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,1254 @@
+"use strict";
+
+/* =====================================================
+   CHURCH ATTENDANCE REGISTER
+   Local browser database
+   Church profile is configurable
+===================================================== */
+
+const STORAGE_KEY = "CHURCH_ATTENDANCE_DATABASE_V1";
+const ADMIN_KEY = "CHURCH_ATTENDANCE_ADMIN_V1";
+
+const $ = id => document.getElementById(id);
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+let db = loadDatabase();
+let scanner = null;
+let scannerRunning = false;
+let currentQrMember = null;
+let reportData = [];
+let lastScan = { value: "", time: 0 };
+
+function defaultDatabase() {
+  return {
+    church: {
+      name: "Church Attendance Register",
+      subtitle: "Attendance Management",
+      logo: ""
+    },
+    members: [],
+    attendance: [],
+    nextMemberNumber: 1
+  };
+}
+
+function loadDatabase() {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (!saved) return defaultDatabase();
+
+    const parsed = JSON.parse(saved);
+    return {
+      ...defaultDatabase(),
+      ...parsed,
+      church: {
+        ...defaultDatabase().church,
+        ...(parsed.church || {})
+      },
+      members: Array.isArray(parsed.members) ? parsed.members : [],
+      attendance: Array.isArray(parsed.attendance) ? parsed.attendance : []
+    };
+  } catch (error) {
+    console.error(error);
+    return defaultDatabase();
+  }
+}
+
+function saveDatabase() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+    return true;
+  } catch (error) {
+    showToast("Unable to save. Browser storage may be full.");
+    console.error(error);
+    return false;
+  }
+}
+
+function loadAdmin() {
+  return localStorage.getItem(ADMIN_KEY);
+}
+
+function showToast(message) {
+  const toast = $("toast");
+  toast.textContent = message;
+  toast.classList.add("show");
+  clearTimeout(showToast.timer);
+  showToast.timer = setTimeout(() => toast.classList.remove("show"), 3000);
+}
+
+function escapeHTML(value) {
+  return String(value ?? "").replace(/[&<>"']/g, char => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#039;"
+  })[char]);
+}
+
+function makeMemberId() {
+  const number = db.nextMemberNumber || 1;
+  db.nextMemberNumber = number + 1;
+  return "MEM-" + String(number).padStart(5, "0");
+}
+
+function getMember(id) {
+  return db.members.find(member => member.id === id);
+}
+
+function getMemberName(id) {
+  const member = getMember(id);
+  return member ? member.name : "Unknown member";
+}
+
+function getMemberLocation(id) {
+  const member = getMember(id);
+  return member ? member.location : "Unknown";
+}
+
+/* =====================================================
+   AUTHENTICATION
+===================================================== */
+
+function showLogin() {
+  $("loginScreen").classList.remove("hidden");
+  $("appShell").classList.add("hidden");
+
+  const adminExists = !!loadAdmin();
+  $("firstSetup").classList.toggle("hidden", adminExists);
+  $("loginForm").classList.toggle("hidden", !adminExists);
+
+  $("loginChurchName").textContent = db.church.name;
+  updateLogo();
+}
+
+function showApplication() {
+  $("loginScreen").classList.add("hidden");
+  $("appShell").classList.remove("hidden");
+
+  updateChurchDisplay();
+  refreshAll();
+  showPage("dashboard");
+}
+
+function setupAdmin() {
+  const pin = prompt("Create an administrator PIN (at least 4 digits):");
+
+  if (!pin || !/^\d{4,}$/.test(pin)) {
+    alert("Please enter a PIN containing at least 4 digits.");
+    return;
+  }
+
+  const confirmPin = prompt("Confirm your administrator PIN:");
+
+  if (pin !== confirmPin) {
+    alert("PINs do not match.");
+    return;
+  }
+
+  localStorage.setItem(ADMIN_KEY, pin);
+  showToast("Administrator PIN created.");
+  showLogin();
+}
+
+$("setupAdminBtn").addEventListener("click", setupAdmin);
+
+$("loginForm").addEventListener("submit", event => {
+  event.preventDefault();
+
+  const entered = $("adminPin").value;
+
+  if (entered === loadAdmin()) {
+    $("adminPin").value = "";
+    showApplication();
+  } else {
+    $("loginMessage").textContent = "Incorrect PIN. Please try again.";
+  }
+});
+
+$("logoutBtn").addEventListener("click", () => {
+  stopScanner();
+  showLogin();
+});
+
+/* =====================================================
+   CHURCH PROFILE
+===================================================== */
+
+function updateChurchDisplay() {
+  const name = db.church.name || "Church Attendance Register";
+  const subtitle = db.church.subtitle || "Attendance Management";
+
+  $("topChurchName").textContent = name;
+  $("topChurchSubtitle").textContent = subtitle;
+  $("appFooterChurchName").textContent = name;
+  $("loginChurchName").textContent = name;
+  $("churchName").value = db.church.name;
+  $("churchSubtitle").value = db.church.subtitle;
+
+  updateLogo();
+}
+
+function updateLogo() {
+  const logo = db.church.logo || "";
+
+  document.querySelectorAll("[data-church-logo]").forEach(img => {
+    img.src = logo;
+    img.classList.toggle("hidden", !logo);
+  });
+
+  document.querySelectorAll("[data-church-logo-fallback]").forEach(item => {
+    item.classList.toggle("hidden", !!logo);
+  });
+
+  $("loginLogo").innerHTML = logo
+    ? `<img src="${logo}" style="width:100%;height:100%;object-fit:contain;border-radius:50%">`
+    : "✚";
+
+  $("churchLogoPreview").src = logo;
+  $("churchLogoPreview").classList.toggle("hidden", !logo);
+  $("churchLogoPlaceholder").classList.toggle("hidden", !!logo);
+}
+
+$("churchForm").addEventListener("submit", event => {
+  event.preventDefault();
+
+  db.church.name = $("churchName").value.trim();
+  db.church.subtitle = $("churchSubtitle").value.trim();
+
+  if (!db.church.name) {
+    showToast("Enter a church name.");
+    return;
+  }
+
+  if (saveDatabase()) {
+    updateChurchDisplay();
+    showToast("Church profile saved.");
+  }
+});
+
+$("churchLogoInput").addEventListener("change", event => {
+  const file = event.target.files[0];
+  if (!file) return;
+
+  if (!file.type.startsWith("image/")) {
+    showToast("Please select an image.");
+    return;
+  }
+
+  if (file.size > 2 * 1024 * 1024) {
+    showToast("Please use a logo smaller than 2 MB.");
+    return;
+  }
+
+  const reader = new FileReader();
+
+  reader.onload = () => {
+    db.church.logo = reader.result;
+    if (saveDatabase()) {
+      updateLogo();
+      showToast("Church logo uploaded.");
+    }
+  };
+
+  reader.readAsDataURL(file);
+});
+
+$("removeChurchLogo").addEventListener("click", () => {
+  if (!confirm("Remove the church logo?")) return;
+
+  db.church.logo = "";
+  $("churchLogoInput").value = "";
+  saveDatabase();
+  updateLogo();
+  showToast("Logo removed.");
+});
+
+/* =====================================================
+   NAVIGATION
+===================================================== */
+
+function showPage(pageName) {
+  if (scannerRunning && pageName !== "scanner") stopScanner();
+
+  document.querySelectorAll(".page").forEach(page => {
+    page.classList.remove("active");
+  });
+
+  document.querySelectorAll(".nav-btn").forEach(button => {
+    button.classList.toggle("active", button.dataset.page === pageName);
+  });
+
+  const target = $("page-" + pageName);
+  if (!target) return;
+
+  target.classList.add("active");
+
+  const titles = {
+    dashboard: "Dashboard",
+    members: "Members",
+    qrcodes: "QR Codes",
+    scanner: "Attendance Scanner",
+    records: "Attendance Records",
+    reports: "Reports",
+    settings: "Settings"
+  };
+
+  $("pageTitle").textContent = titles[pageName] || "Dashboard";
+  $("sidebar").classList.remove("open");
+
+  if (pageName === "scanner") updateSession();
+  if (pageName === "reports") generateReport();
+}
+
+document.querySelectorAll(".nav-btn").forEach(button => {
+  button.addEventListener("click", () => showPage(button.dataset.page));
+});
+
+$("menuToggle").addEventListener("click", () => {
+  $("sidebar").classList.toggle("open");
+});
+
+$("todayLabel").textContent = new Date().toLocaleDateString(
+  undefined,
+  { weekday: "long", year: "numeric", month: "long", day: "numeric" }
+);
+
+/* =====================================================
+   MEMBERS
+===================================================== */
+
+function openMemberDialog(member = null) {
+  $("memberForm").reset();
+  $("editMemberId").value = "";
+
+  if (member) {
+    $("memberDialogTitle").textContent = "Edit Member";
+    $("editMemberId").value = member.id;
+    $("memberName").value = member.name;
+    $("memberPhone").value = member.phone || "";
+    $("memberLocation").value = member.location;
+  } else {
+    $("memberDialogTitle").textContent = "Add Member";
+  }
+
+  $("memberDialog").showModal();
+}
+
+$("addMemberBtn").addEventListener("click", () => openMemberDialog());
+
+$("closeMemberDialog").addEventListener("click", () => $("memberDialog").close());
+$("cancelMemberDialog").addEventListener("click", () => $("memberDialog").close());
+
+$("memberForm").addEventListener("submit", event => {
+  event.preventDefault();
+
+  const id = $("editMemberId").value;
+  const name = $("memberName").value.trim();
+  const phone = $("memberPhone").value.trim();
+  const location = $("memberLocation").value.trim();
+
+  if (!name || !location) {
+    showToast("Name and location are required.");
+    return;
+  }
+
+  if (id) {
+    const member = getMember(id);
+    if (!member) return;
+
+    member.name = name;
+    member.phone = phone;
+    member.location = location;
+  } else {
+    db.members.push({
+      id: makeMemberId(),
+      name,
+      phone,
+      location,
+      createdAt: new Date().toISOString()
+    });
+  }
+
+  if (saveDatabase()) {
+    $("memberDialog").close();
+    refreshAll();
+    showToast(id ? "Member updated." : "Member registered.");
+  }
+});
+
+function renderMembers() {
+  const search = $("memberSearch").value.toLowerCase();
+
+  const members = db.members.filter(member =>
+    [member.id, member.name, member.phone, member.location]
+      .join(" ").toLowerCase().includes(search)
+  );
+
+  $("membersTable").innerHTML = members.map(member => `
+    <tr>
+      <td>${escapeHTML(member.id)}</td>
+      <td>${escapeHTML(member.name)}</td>
+      <td>${escapeHTML(member.phone)}</td>
+      <td>${escapeHTML(member.location)}</td>
+      <td>
+        <button class="table-action" data-edit="${escapeHTML(member.id)}">Edit</button>
+        <button class="table-action delete" data-delete="${escapeHTML(member.id)}">Delete</button>
+      </td>
+    </tr>
+  `).join("");
+
+  $("memberCount").textContent = db.members.length;
+  $("settingMembers").textContent = db.members.length;
+}
+
+$("membersTable").addEventListener("click", event => {
+  const editId = event.target.dataset.edit;
+  const deleteId = event.target.dataset.delete;
+
+  if (editId) {
+    openMemberDialog(getMember(editId));
+  }
+
+  if (deleteId) {
+    const member = getMember(deleteId);
+    if (!member) return;
+
+    if (!confirm(`Delete ${member.name}? Their attendance history will remain.`)) return;
+
+    db.members = db.members.filter(item => item.id !== deleteId);
+
+    if (saveDatabase()) {
+      refreshAll();
+      showToast("Member deleted.");
+    }
+  }
+});
+
+$("memberSearch").addEventListener("input", renderMembers);
+
+/* =====================================================
+   QR CODES
+===================================================== */
+
+function createQr(element, value, size = 130) {
+  element.innerHTML = "";
+
+  if (!window.QRCode) {
+    element.textContent = "QR library unavailable. Connect to the internet.";
+    return;
+  }
+
+  new QRCode(element, {
+    text: value,
+    width: size,
+    height: size,
+    correctLevel: QRCode.CorrectLevel.M
+  });
+}
+
+function renderQrCodes() {
+  const search = $("qrSearch").value.toLowerCase();
+
+  const members = db.members.filter(member =>
+    [member.id, member.name, member.location]
+      .join(" ").toLowerCase().includes(search)
+  );
+
+  $("qrGrid").innerHTML = "";
+
+  members.forEach(member => {
+    const card = document.createElement("div");
+    card.className = "qr-card";
+
+    const qr = document.createElement("div");
+    const name = document.createElement("h3");
+    const id = document.createElement("p");
+    const location = document.createElement("p");
+    const button = document.createElement("button");
+
+    name.textContent = member.name;
+    id.textContent = member.id;
+    location.textContent = member.location;
+    button.textContent = "View / Print";
+    button.className = "btn primary";
+
+    card.append(qr, name, id, location, button);
+    $("qrGrid").appendChild(card);
+
+    createQr(qr, member.id, 130);
+
+    button.addEventListener("click", () => openQrDialog(member.id));
+  });
+}
+
+function openQrDialog(id) {
+  const member = getMember(id);
+  if (!member) return;
+
+  currentQrMember = member;
+  $("qrDialogName").textContent = member.name;
+  $("largeQrId").textContent = member.id;
+
+  createQr($("largeQr"), member.id, 220);
+  $("qrDialog").showModal();
+}
+
+$("qrSearch").addEventListener("input", renderQrCodes);
+
+$("closeQrDialog").addEventListener("click", () => $("qrDialog").close());
+$("closeQrDialog2").addEventListener("click", () => $("qrDialog").close());
+
+$("printSingleQr").addEventListener("click", () => {
+  if (!currentQrMember) return;
+
+  const canvas = $("largeQr").querySelector("canvas");
+  const image = $("largeQr").querySelector("img");
+
+  const src = image ? image.src : canvas ? canvas.toDataURL() : "";
+
+  if (!src) {
+    showToast("QR code is not ready.");
+    return;
+  }
+
+  printHtml(`
+    <div class="print-qr">
+      <h2>${escapeHTML(db.church.name)}</h2>
+      <h3>${escapeHTML(currentQrMember.name)}</h3>
+      <img src="${src}">
+      <h3>${escapeHTML(currentQrMember.id)}</h3>
+      <p>${escapeHTML(currentQrMember.location)}</p>
+    </div>
+  `);
+});
+
+$("printAllQR").addEventListener("click", () => {
+  if (!db.members.length) {
+    showToast("There are no members to print.");
+    return;
+  }
+
+  const cards = db.members.map(member => `
+    <div class="print-qr">
+      <h3>${escapeHTML(member.name)}</h3>
+      <div class="qr-placeholder" data-qr="${escapeHTML(member.id)}"></div>
+      <strong>${escapeHTML(member.id)}</strong>
+      <p>${escapeHTML(member.location)}</p>
+    </div>
+  `).join("");
+
+  const win = window.open("", "_blank");
+  if (!win) {
+    showToast("Allow pop-ups to print QR codes.");
+    return;
+  }
+
+  win.document.write(`
+    <html><head><title>Member QR Codes</title>
+    <style>
+      body{font-family:Arial;text-align:center}
+      .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+      .print-qr{border:1px solid #ddd;padding:12px;break-inside:avoid}
+      .qr-placeholder{display:flex;justify-content:center;margin:10px}
+      @media print{button{display:none}}
+    </style></head><body>
+    <h1>${escapeHTML(db.church.name)}</h1>
+    <div class="grid">${cards}</div>
+    </body></html>
+  `);
+
+  db.members.forEach(member => {
+    const node = win.document.querySelector(
+      `[data-qr="${member.id}"]`
+    );
+
+    if (node && win.QRCode) {
+      new win.QRCode(node, {
+        text: member.id,
+        width: 120,
+        height: 120
+      });
+    }
+  });
+
+  win.document.close();
+  setTimeout(() => win.print(), 1200);
+});
+
+/* =====================================================
+   ATTENDANCE
+===================================================== */
+
+$("serviceDate").value = today();
+
+function getSessionKey() {
+  const service = $("serviceName").value.trim();
+  const date = $("serviceDate").value;
+
+  if (!service || !date) return "";
+  return `${date} | ${service}`;
+}
+
+function updateSession() {
+  const key = getSessionKey();
+  $("sessionKeyPreview").textContent = key || "Enter service and date";
+
+  const entries = getSessionEntries();
+  $("sessionCount").textContent = `${entries.length} present`;
+
+  $("sessionAttendance").innerHTML = entries.map(entry => `
+    <tr>
+      <td>${escapeHTML(getMemberName(entry.memberId))}</td>
+      <td>${escapeHTML(getMemberLocation(entry.memberId))}</td>
+      <td>${escapeHTML(entry.time)}</td>
+    </tr>
+  `).join("");
+}
+
+function getSessionEntries() {
+  const key = getSessionKey();
+  if (!key) return [];
+
+  return db.attendance.filter(entry =>
+    entry.date === $("serviceDate").value &&
+    entry.service === $("serviceName").value.trim()
+  );
+}
+
+$("serviceName").addEventListener("input", updateSession);
+$("serviceDate").addEventListener("change", updateSession);
+
+function recordAttendance(rawValue) {
+  const value = String(rawValue || "").trim().toUpperCase();
+  const service = $("serviceName").value.trim();
+  const date = $("serviceDate").value;
+
+  if (!service || !date) {
+    showToast("Enter the service name and date first.");
+    return false;
+  }
+
+  const member = db.members.find(item =>
+    item.id.toUpperCase() === value
+  );
+
+  if (!member) {
+    showToast("Member ID not found.");
+    return false;
+  }
+
+  const duplicate = db.attendance.some(entry =>
+    entry.memberId === member.id &&
+    entry.service === service &&
+    entry.date === date
+  );
+
+  if (duplicate) {
+    showToast(`${member.name} is already recorded for this service.`);
+    updateSession();
+    return false;
+  }
+
+  const now = new Date();
+
+  db.attendance.push({
+    id: "ATT-" + Date.now() + "-" + Math.floor(Math.random() * 1000),
+    memberId: member.id,
+    service,
+    date,
+    time: now.toLocaleTimeString(),
+    timestamp: now.toISOString()
+  });
+
+  if (saveDatabase()) {
+    showToast(`Attendance recorded: ${member.name}`);
+    updateSession();
+    refreshDashboard();
+    renderRecords();
+    return true;
+  }
+
+  return false;
+}
+
+$("manualScanForm").addEventListener("submit", event => {
+  event.preventDefault();
+
+  const value = $("manualQrValue").value;
+  if (recordAttendance(value)) $("manualQrValue").value = "";
+});
+
+/* CAMERA SCANNER */
+
+async function startScanner() {
+  if (scannerRunning) return;
+
+  if (!window.Html5Qrcode) {
+    showToast("Scanner library unavailable. Connect to the internet.");
+    return;
+  }
+
+  if (!getSessionKey()) {
+    showToast("Enter service name and date first.");
+    return;
+  }
+
+  scanner = new Html5Qrcode("reader");
+
+  try {
+    await scanner.start(
+      { facingMode: "environment" },
+      {
+        fps: 10,
+        qrbox: { width: 230, height: 230 }
+      },
+      decodedText => {
+        const now = Date.now();
+
+        if (
+          decodedText === lastScan.value &&
+          now - lastScan.time < 3000
+        ) return;
+
+        lastScan = { value: decodedText, time: now };
+        recordAttendance(decodedText);
+      },
+      () => {}
+    );
+
+    scannerRunning = true;
+    $("scannerStatus").textContent = "Camera scanner is running.";
+  } catch (error) {
+    console.error(error);
+    $("scannerStatus").textContent = "Could not start camera. Check camera permission.";
+    showToast("Camera could not start.");
+  }
+}
+
+async function stopScanner() {
+  if (!scanner || !scannerRunning) return;
+
+  try {
+    await scanner.stop();
+    await scanner.clear();
+  } catch (error) {
+    console.error(error);
+  }
+
+  scannerRunning = false;
+  scanner = null;
+  $("scannerStatus").textContent = "Scanner is stopped.";
+}
+
+$("startScanner").addEventListener("click", startScanner);
+$("stopScanner").addEventListener("click", stopScanner);
+
+/* =====================================================
+   DASHBOARD AND LOCATION SUMMARY
+===================================================== */
+
+function getTodayEntries() {
+  return db.attendance.filter(entry => entry.date === today());
+}
+
+function buildLocationSummary(entries) {
+  const counts = {};
+
+  entries.forEach(entry => {
+    const location = getMemberLocation(entry.memberId);
+    if (!counts[location]) counts[location] = new Set();
+    counts[location].add(entry.memberId);
+  });
+
+  return Object.entries(counts)
+    .map(([location, members]) => ({
+      location,
+      count: members.size
+    }))
+    .sort((a, b) => b.count - a.count);
+}
+
+function renderLocationSummary(containerId, entries) {
+  const container = $(containerId);
+  const summary = buildLocationSummary(entries);
+
+  if (!summary.length) {
+    container.innerHTML = "<p>No attendance recorded for this period.</p>";
+    return;
+  }
+
+  container.innerHTML = summary.map(item => `
+    <div class="location-card">
+      <span>${escapeHTML(item.location)}</span>
+      <strong>${item.count}</strong>
+      <span>Members present</span>
+    </div>
+  `).join("");
+}
+
+function refreshDashboard() {
+  const todayEntries = getTodayEntries();
+  const uniqueToday = new Set(todayEntries.map(item => item.memberId));
+
+  $("statMembers").textContent = db.members.length;
+  $("statToday").textContent = uniqueToday.size;
+  $("statEntries").textContent = db.attendance.length;
+
+  const rate = db.members.length
+    ? Math.round((uniqueToday.size / db.members.length) * 100)
+    : 0;
+
+  $("statRate").textContent = rate + "%";
+
+  renderLocationSummary("dashboardLocationSummary", todayEntries);
+
+  const recent = [...db.attendance]
+    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+    .slice(0, 10);
+
+  $("recentAttendance").innerHTML = recent.map(entry => `
+    <tr>
+      <td>${escapeHTML(getMemberName(entry.memberId))}</td>
+      <td>${escapeHTML(getMemberLocation(entry.memberId))}</td>
+      <td>${escapeHTML(entry.service)}</td>
+      <td>${escapeHTML(entry.date)}</td>
+      <td>${escapeHTML(entry.time)}</td>
+    </tr>
+  `).join("");
+}
+
+/* =====================================================
+   ATTENDANCE RECORDS
+===================================================== */
+
+function filteredRecords() {
+  const search = $("recordSearch").value.toLowerCase();
+  const from = $("recordFrom").value;
+  const to = $("recordTo").value;
+
+  return [...db.attendance]
+    .filter(entry => {
+      const member = getMember(entry.memberId);
+      const text = [
+        entry.memberId,
+        member?.name,
+        member?.location,
+        entry.service,
+        entry.date
+      ].join(" ").toLowerCase();
+
+      return text.includes(search) &&
+        (!from || entry.date >= from) &&
+        (!to || entry.date <= to);
+    })
+    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+}
+
+function renderRecords() {
+  const records = filteredRecords();
+
+  $("recordsTable").innerHTML = records.map(entry => `
+    <tr>
+      <td>${escapeHTML(entry.memberId)}</td>
+      <td>${escapeHTML(getMemberName(entry.memberId))}</td>
+      <td>${escapeHTML(getMemberLocation(entry.memberId))}</td>
+      <td>${escapeHTML(entry.service)}</td>
+      <td>${escapeHTML(entry.date)}</td>
+      <td>${escapeHTML(entry.time)}</td>
+      <td>
+        <button class="table-action delete" data-remove-entry="${escapeHTML(entry.id)}">
+          Delete
+        </button>
+      </td>
+    </tr>
+  `).join("");
+}
+
+["recordSearch", "recordFrom", "recordTo"].forEach(id => {
+  $(id).addEventListener("input", renderRecords);
+});
+
+$("clearRecordFilters").addEventListener("click", () => {
+  $("recordSearch").value = "";
+  $("recordFrom").value = "";
+  $("recordTo").value = "";
+  renderRecords();
+});
+
+$("recordsTable").addEventListener("click", event => {
+  const id = event.target.dataset.removeEntry;
+  if (!id) return;
+
+  if (!confirm("Delete this attendance entry?")) return;
+
+  db.attendance = db.attendance.filter(entry => entry.id !== id);
+
+  if (saveDatabase()) {
+    refreshAll();
+    showToast("Attendance entry deleted.");
+  }
+});
+
+/* =====================================================
+   REPORTS
+===================================================== */
+
+function generateReport() {
+  const from = $("reportFrom").value;
+  const to = $("reportTo").value;
+  const service = $("reportService").value;
+
+  reportData = db.attendance.filter(entry =>
+    (!from || entry.date >= from) &&
+    (!to || entry.date <= to) &&
+    (!service || entry.service === service)
+  );
+
+  const unique = new Set(reportData.map(entry => entry.memberId));
+  const services = new Set(reportData.map(entry => entry.service));
+
+  $("reportEntries").textContent = reportData.length;
+  $("reportUnique").textContent = unique.size;
+  $("reportServices").textContent = services.size;
+  $("reportPeriod").textContent = from || to
+    ? `${from || "..."} to ${to || "..."}`
+    : "All dates";
+
+  renderLocationSummary("reportLocationSummary", reportData);
+
+  $("reportTable").innerHTML = reportData.map(entry => `
+    <tr>
+      <td>${escapeHTML(entry.memberId)}</td>
+      <td>${escapeHTML(getMemberName(entry.memberId))}</td>
+      <td>${escapeHTML(getMemberLocation(entry.memberId))}</td>
+      <td>${escapeHTML(entry.service)}</td>
+      <td>${escapeHTML(entry.date)}</td>
+      <td>${escapeHTML(entry.time)}</td>
+    </tr>
+  `).join("");
+}
+
+$("generateReport").addEventListener("click", generateReport);
+
+function reportRows() {
+  return reportData.map(entry => [
+    entry.memberId,
+    getMemberName(entry.memberId),
+    getMemberLocation(entry.memberId),
+    entry.service,
+    entry.date,
+    entry.time
+  ]);
+}
+
+function reportHead() {
+  return [[
+    "Member ID", "Member", "Location",
+    "Service", "Date", "Time"
+  ]];
+}
+
+$("exportExcel").addEventListener("click", () => {
+  if (!window.XLSX) {
+    showToast("Excel library unavailable. Connect to the internet.");
+    return;
+  }
+
+  const workbook = XLSX.utils.book_new();
+
+  const reportSheet = XLSX.utils.aoa_to_sheet([
+    ["Church", db.church.name],
+    ["Report Period", $("reportPeriod").textContent],
+    [],
+    ...reportHead(),
+    ...reportRows()
+  ]);
+
+  const locationSheet = XLSX.utils.aoa_to_sheet([
+    ["Location", "Unique Members Present"],
+    ...buildLocationSummary(reportData).map(item => [
+      item.location, item.count
+    ])
+  ]);
+
+  XLSX.utils.book_append_sheet(workbook, reportSheet, "Attendance");
+  XLSX.utils.book_append_sheet(workbook, locationSheet, "By Location");
+
+  XLSX.writeFile(workbook, "Church_Attendance_Report.xlsx");
+});
+
+$("exportPdf").addEventListener("click", () => {
+  if (!window.jspdf) {
+    showToast("PDF library unavailable. Connect to the internet.");
+    return;
+  }
+
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF();
+
+  doc.setFontSize(16);
+  doc.text(db.church.name, 14, 17);
+
+  doc.setFontSize(10);
+  doc.text("Attendance Report: " + $("reportPeriod").textContent, 14, 25);
+
+  doc.autoTable({
+    startY: 32,
+    head: reportHead(),
+    body: reportRows(),
+    styles: { fontSize: 8 }
+  });
+
+  const y = doc.lastAutoTable.finalY + 12;
+
+  doc.setFontSize(12);
+  doc.text("Attendance by Location", 14, y);
+
+  doc.autoTable({
+    startY: y + 5,
+    head: [["Location", "Unique Members Present"]],
+    body: buildLocationSummary(reportData).map(item => [
+      item.location, item.count
+    ]),
+    styles: { fontSize: 9 }
+  });
+
+  doc.save("Church_Attendance_Report.pdf");
+});
+
+$("printReport").addEventListener("click", () => {
+  showPage("reports");
+  window.print();
+});
+
+$("exportRecordsCsv").addEventListener("click", () => {
+  const rows = [
+    ["Member ID", "Member", "Location", "Service", "Date", "Time"],
+    ...filteredRecords().map(entry => [
+      entry.memberId,
+      getMemberName(entry.memberId),
+      getMemberLocation(entry.memberId),
+      entry.service,
+      entry.date,
+      entry.time
+    ])
+  ];
+
+  downloadCsv(rows, "Church_Attendance_Records.csv");
+});
+
+function downloadCsv(rows, filename) {
+  const csv = rows.map(row =>
+    row.map(value =>
+      `"${String(value ?? "").replace(/"/g, '""')}"`
+    ).join(",")
+  ).join("\r\n");
+
+  const blob = new Blob(["\uFEFF" + csv], {
+    type: "text/csv;charset=utf-8"
+  });
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/* =====================================================
+   PRINT HELPER
+===================================================== */
+
+function printHtml(content) {
+  const win = window.open("", "_blank");
+
+  if (!win) {
+    showToast("Allow pop-ups to print.");
+    return;
+  }
+
+  win.document.write(`
+    <!DOCTYPE html>
+    <html><head><title>Print</title>
+    <style>
+      body{font-family:Arial;text-align:center;padding:25px}
+      .print-qr{padding:20px;break-inside:avoid}
+      img{max-width:220px}
+    </style></head>
+    <body>${content}</body></html>
+  `);
+
+  win.document.close();
+  setTimeout(() => win.print(), 500);
+}
+
+/* =====================================================
+   ADMIN PIN
+===================================================== */
+
+$("pinForm").addEventListener("submit", event => {
+  event.preventDefault();
+
+  const oldPin = $("oldPin").value;
+  const newPin = $("newPin").value;
+
+  if (oldPin !== loadAdmin()) {
+    showToast("Current PIN is incorrect.");
+    return;
+  }
+
+  if (!/^\d{4,}$/.test(newPin)) {
+    showToast("New PIN must contain at least 4 digits.");
+    return;
+  }
+
+  localStorage.setItem(ADMIN_KEY, newPin);
+  $("pinForm").reset();
+  showToast("Administrator PIN changed.");
+});
+
+/* =====================================================
+   BACKUP AND RESTORE
+===================================================== */
+
+$("backupBtn").addEventListener("click", () => {
+  const backup = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    database: db
+  };
+
+  const blob = new Blob(
+    [JSON.stringify(backup, null, 2)],
+    { type: "application/json" }
+  );
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+
+  a.href = url;
+  a.download = "Church_Attendance_Backup_" + today() + ".json";
+  a.click();
+
+  URL.revokeObjectURL(url);
+  showToast("Backup downloaded.");
+});
+
+$("restoreFile").addEventListener("change", event => {
+  const file = event.target.files[0];
+  if (!file) return;
+
+  const reader = new FileReader();
+
+  reader.onload = () => {
+    try {
+      const backup = JSON.parse(reader.result);
+      const restored = backup.database || backup;
+
+      if (
+        !restored ||
+        !Array.isArray(restored.members) ||
+        !Array.isArray(restored.attendance)
+      ) {
+        throw new Error("Invalid backup format");
+      }
+
+      if (!confirm("Restore this backup? Current application data will be replaced.")) {
+        return;
+      }
+
+      db = {
+        ...defaultDatabase(),
+        ...restored,
+        church: {
+          ...defaultDatabase().church,
+          ...(restored.church || {})
+        }
+      };
+
+      if (saveDatabase()) {
+        refreshAll();
+        updateChurchDisplay();
+        showToast("Backup restored successfully.");
+      }
+    } catch (error) {
+      console.error(error);
+      showToast("Invalid backup file.");
+    } finally {
+      $("restoreFile").value = "";
+    }
+  };
+
+  reader.readAsText(file);
+});
+
+$("clearDataBtn").addEventListener("click", () => {
+  const confirmation = prompt(
+    'This will erase all members and attendance records. Type DELETE to confirm.'
+  );
+
+  if (confirmation !== "DELETE") return;
+
+  db.members = [];
+  db.attendance = [];
+  db.nextMemberNumber = 1;
+
+  if (saveDatabase()) {
+    refreshAll();
+    showToast("Member and attendance data cleared.");
+  }
+});
+
+/* =====================================================
+   REFRESH
+===================================================== */
+
+function refreshAll() {
+  renderMembers();
+  renderQrCodes();
+  renderRecords();
+  refreshDashboard();
+  updateSession();
+
+  $("settingMembers").textContent = db.members.length;
+  $("settingEntries").textContent = db.attendance.length;
+
+  const currentService = $("reportService").value;
+
+  const services = [...new Set(
+    db.attendance.map(entry => entry.service)
+  )].sort();
+
+  $("reportService").innerHTML =
+    '<option value="">All Services</option>' +
+    services.map(service =>
+      `<option value="${escapeHTML(service)}">${escapeHTML(service)}</option>`
+    ).join("");
+
+  $("reportService").value = services.includes(currentService)
+    ? currentService
+    : "";
+
+  generateReport();
+}
+
+/* =====================================================
+   START APPLICATION
+===================================================== */
+
+function startApplication() {
+  updateChurchDisplay();
+
+  if (loadAdmin()) {
+    showLogin();
+  } else {
+    showLogin();
+    $("firstSetup").classList.remove("hidden");
+  }
+}
+
+startApplication();

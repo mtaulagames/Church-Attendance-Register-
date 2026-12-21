@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#102c46">
+  <meta name="description" content="Church membership and attendance register">
+  <title>Church Attendance Register</title>
+
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="style.css">
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+</head>
+
+<body>
+
+<div id="loginScreen" class="login-screen">
+  <div class="login-card">
+    <div class="login-logo" id="loginLogo">✚</div>
+    <h1 id="loginChurchName">Church Attendance Register</h1>
+    <p>Administrator Login</p>
+
+    <form id="loginForm">
+      <label>Administrator PIN</label>
+      <input id="adminPin" type="password" inputmode="numeric"
+             placeholder="Enter your PIN" required>
+      <p id="loginMessage" class="message"></p>
+      <button class="btn primary full" type="submit" id="loginButton">Login</button>
+    </form>
+
+    <div id="firstSetup" class="first-setup hidden">
+      <p>No administrator PIN has been created.</p>
+      <button class="btn primary full" id="setupAdminBtn" type="button">
+        Create Administrator PIN
+      </button>
+    </div>
+  </div>
+</div>
+
+<div id="appShell" class="app-shell hidden">
+
+  <header class="topbar">
+    <button id="menuToggle" class="menu-toggle" type="button">☰</button>
+
+    <div class="top-brand">
+      <img data-church-logo class="top-logo hidden" alt="Church logo">
+      <div data-church-logo-fallback class="top-logo-fallback">✚</div>
+      <div>
+        <strong class="brand h2" id="topChurchName">Church Attendance Register</strong>
+        <small id="topChurchSubtitle">Attendance Management</small>
+      </div>
+    </div>
+
+    <button id="logoutBtn" class="btn logout-btn" type="button">Logout</button>
+  </header>
+
+  <div class="layout">
+
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-heading">MAIN MENU</div>
+
+      <button class="nav-btn active" data-page="dashboard">▦ Dashboard</button>
+      <button class="nav-btn" data-page="members">♙ Members</button>
+      <button class="nav-btn" data-page="qrcodes">▦ QR Codes</button>
+      <button class="nav-btn" data-page="scanner">▣ Attendance Scanner</button>
+      <button class="nav-btn" data-page="records">▤ Attendance Records</button>
+      <button class="nav-btn" data-page="reports">▥ Reports</button>
+      <button class="nav-btn" data-page="settings">⚙ Settings</button>
+
+      <div class="sidebar-footer">
+        <small>Church Attendance Register</small>
+      </div>
+    </aside>
+
+    <main class="main-content">
+
+      <div class="page-heading">
+        <div>
+          <small id="topEyebrow">CHURCH MANAGEMENT</small>
+          <h1 id="pageTitle">Dashboard</h1>
+        </div>
+        <div id="todayLabel"></div>
+      </div>
+
+      <!-- DASHBOARD -->
+      <section id="page-dashboard" class="page active">
+
+        <div class="stats-grid">
+          <div class="stat-card">
+            <span>Total Members</span>
+            <strong id="statMembers">0</strong>
+          </div>
+          <div class="stat-card">
+            <span>Present Today</span>
+            <strong id="statToday">0</strong>
+          </div>
+          <div class="stat-card">
+            <span>Total Attendance Entries</span>
+            <strong id="statEntries">0</strong>
+          </div>
+          <div class="stat-card">
+            <span>Attendance Rate</span>
+            <strong id="statRate">0%</strong>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-heading">
+            <h2>Today's Attendance by Location</h2>
+          </div>
+          <div id="dashboardLocationSummary" class="location-summary">
+            No attendance recorded today.
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-heading">
+            <h2>Recent Attendance</h2>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Member</th>
+                  <th>Location</th>
+                  <th>Service</th>
+                  <th>Date</th>
+                  <th>Time</th>
+                </tr>
+              </thead>
+              <tbody id="recentAttendance"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- MEMBERS -->
+      <section id="page-members" class="page">
+        <div class="panel">
+          <div class="panel-heading">
+            <h2>Registered Members</h2>
+            <button class="btn primary" id="addMemberBtn">+ Add Member</button>
+          </div>
+
+          <input id="memberSearch" class="search-input"
+                 placeholder="Search by name, phone, location or ID">
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Member ID</th>
+                  <th>Name</th>
+                  <th>Phone</th>
+                  <th>Location</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="membersTable"></tbody>
+            </table>
+          </div>
+          <p class="table-count">Total members: <strong id="memberCount">0</strong></p>
+        </div>
+      </section>
+
+      <!-- QR CODES -->
+      <section id="page-qrcodes" class="page">
+        <div class="panel">
+          <div class="panel-heading">
+            <h2>Member QR Codes</h2>
+            <button class="btn primary" id="printAllQR">Print All QR Codes</button>
+          </div>
+          <input id="qrSearch" class="search-input"
+                 placeholder="Search members">
+          <div id="qrGrid" class="qr-grid"></div>
+        </div>
+      </section>
+
+      <!-- SCANNER -->
+      <section id="page-scanner" class="page">
+        <div class="panel">
+          <h2>Record Attendance</h2>
+
+          <div class="form-grid">
+            <div>
+              <label>Service / Meeting Name</label>
+              <input id="serviceName" placeholder="e.g. Sunday Service">
+            </div>
+            <div>
+              <label>Attendance Date</label>
+              <input id="serviceDate" type="date">
+            </div>
+          </div>
+
+          <p class="session-preview">
+            Session: <strong id="sessionKeyPreview">Not selected</strong>
+          </p>
+
+          <div class="scanner-area">
+            <div id="reader"></div>
+            <p id="scannerStatus" class="message">Scanner is stopped.</p>
+            <div class="button-row">
+              <button id="startScanner" class="btn primary">Start Camera</button>
+              <button id="stopScanner" class="btn secondary">Stop Camera</button>
+            </div>
+          </div>
+
+          <hr>
+
+          <h3>Manual QR / Member ID Entry</h3>
+          <form id="manualScanForm" class="button-row">
+            <input id="manualQrValue" placeholder="Enter member ID" required>
+            <button class="btn primary" type="submit">Record Attendance</button>
+          </form>
+
+          <div class="attendance-session">
+            <div class="panel-heading">
+              <h3>Session Attendance</h3>
+              <strong id="sessionCount">0 present</strong>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Member</th>
+                    <th>Location</th>
+                    <th>Time</th>
+                  </tr>
+                </thead>
+                <tbody id="sessionAttendance"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RECORDS -->
+      <section id="page-records" class="page">
+        <div class="panel">
+          <div class="panel-heading">
+            <h2>Attendance Records</h2>
+            <button class="btn primary" id="exportRecordsCsv">Export CSV</button>
+          </div>
+
+          <div class="filter-grid">
+            <input id="recordSearch" placeholder="Search member, service or location">
+            <input id="recordFrom" type="date" aria-label="From date">
+            <input id="recordTo" type="date" aria-label="To date">
+            <button id="clearRecordFilters" class="btn secondary">Clear Filters</button>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Member ID</th>
+                  <th>Member</th>
+                  <th>Location</th>
+                  <th>Service</th>
+                  <th>Date</th>
+                  <th>Time</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="recordsTable"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- REPORTS -->
+      <section id="page-reports" class="page">
+        <div class="panel">
+          <h2>Attendance Reports</h2>
+
+          <div class="filter-grid">
+            <div>
+              <label>From</label>
+              <input id="reportFrom" type="date">
+            </div>
+            <div>
+              <label>To</label>
+              <input id="reportTo" type="date">
+            </div>
+            <div>
+              <label>Service</label>
+              <select id="reportService">
+                <option value="">All Services</option>
+              </select>
+            </div>
+            <button id="generateReport" class="btn primary">Generate Report</button>
+          </div>
+
+          <div class="stats-grid report-stats">
+            <div class="stat-card">
+              <span>Attendance Entries</span>
+              <strong id="reportEntries">0</strong>
+            </div>
+            <div class="stat-card">
+              <span>Unique Members</span>
+              <strong id="reportUnique">0</strong>
+            </div>
+            <div class="stat-card">
+              <span>Services</span>
+              <strong id="reportServices">0</strong>
+            </div>
+            <div class="stat-card">
+              <span>Period</span>
+              <strong id="reportPeriod">-</strong>
+            </div>
+          </div>
+
+          <div class="panel-inner">
+            <h3>Attendance by Location</h3>
+            <div id="reportLocationSummary" class="location-summary"></div>
+          </div>
+
+          <div class="panel-inner">
+            <div class="panel-heading">
+              <h3>Report Details</h3>
+              <div class="button-row">
+                <button id="exportExcel" class="btn primary">Excel</button>
+                <button id="exportPdf" class="btn primary">PDF</button>
+                <button id="printReport" class="btn secondary">Print</button>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Member ID</th>
+                    <th>Member</th>
+                    <th>Location</th>
+                    <th>Service</th>
+                    <th>Date</th>
+                    <th>Time</th>
+                  </tr>
+                </thead>
+                <tbody id="reportTable"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section id="page-settings" class="page">
+
+        <div class="panel">
+          <h2>Church Profile</h2>
+
+          <form id="churchForm">
+            <label>Church Name</label>
+            <input id="churchName" required placeholder="Enter church name">
+
+            <label>Church Subtitle / Description</label>
+            <input id="churchSubtitle" placeholder="Enter church description">
+
+            <label>Church Logo</label>
+            <input id="churchLogoInput" type="file" accept="image/*">
+
+            <div class="logo-preview-area">
+              <img id="churchLogoPreview" class="logo-preview hidden" alt="Logo preview">
+              <div id="churchLogoPlaceholder">No logo uploaded</div>
+            </div>
+
+            <div class="button-row">
+              <button class="btn primary" type="submit">Save Church Profile</button>
+              <button id="removeChurchLogo" class="btn secondary" type="button">Remove Logo</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="panel">
+          <h2>Administrator PIN</h2>
+          <form id="pinForm">
+            <label>Current PIN</label>
+            <input id="oldPin" type="password" inputmode="numeric" required>
+            <label>New PIN</label>
+            <input id="newPin" type="password" inputmode="numeric" minlength="4" required>
+            <button class="btn primary" type="submit">Change PIN</button>
+          </form>
+        </div>
+
+        <div class="panel">
+          <h2>Database Information</h2>
+          <div class="stats-grid">
+            <div class="stat-card">
+              <span>Members</span>
+              <strong id="settingMembers">0</strong>
+            </div>
+            <div class="stat-card">
+              <span>Attendance Entries</span>
+              <strong id="settingEntries">0</strong>
+            </div>
+          </div>
+
+          <div class="button-row">
+            <button id="backupBtn" class="btn primary">Download Backup</button>
+            <label class="btn secondary file-button">
+              Restore Backup
+              <input id="restoreFile" type="file" accept=".json,application/json">
+            </label>
+            <button id="clearDataBtn" class="btn danger">Clear All Data</button>
+          </div>
+          <p class="note">
+            Data is stored in this browser on this device. Export backups regularly.
+            Clearing browser data may erase your records.
+          </p>
+        </div>
+      </section>
+
+      <footer class="app-footer">
+        <span id="appFooterChurchName">Church Attendance Register</span>
+        <span>Attendance Management System</span>
+      </footer>
+
+    </main>
+  </div>
+</div>
+
+<!-- MEMBER DIALOG -->
+<dialog id="memberDialog">
+  <form id="memberForm" class="dialog-form">
+    <div class="panel-heading">
+      <h2 id="memberDialogTitle">Add Member</h2>
+      <button type="button" class="close-btn" id="closeMemberDialog">×</button>
+    </div>
+
+    <input type="hidden" id="editMemberId">
+
+    <label>Member Name</label>
+    <input id="memberName" required placeholder="Full name">
+
+    <label>Phone Number</label>
+    <input id="memberPhone" type="tel" placeholder="Phone number">
+
+    <label>Location</label>
+    <input id="memberLocation" required placeholder="e.g. Chichiri">
+
+    <div class="button-row">
+      <button class="btn primary" type="submit">Save Member</button>
+      <button class="btn secondary" id="cancelMemberDialog" type="button">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- QR DIALOG -->
+<dialog id="qrDialog">
+  <div class="dialog-form qr-dialog-content">
+    <button type="button" class="close-btn" id="closeQrDialog">×</button>
+    <h2 id="qrDialogName">Member QR Code</h2>
+    <div id="largeQr"></div>
+    <h3 id="largeQrId"></h3>
+    <button class="btn primary full" id="printSingleQr">Print QR Code</button>
+    <button class="btn secondary full" id="closeQrDialog2">Close</button>
+  </div>
+</dialog>
+
+<div id="toast" class="toast"></div>
+
+<script src="app.js"></script>
+<script>
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("./service-worker.js")
+        .catch(error => console.error("Service worker registration failed:", error));
+    });
+  }
+</script>
+
+</body>
+</html>
