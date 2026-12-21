@@ -31,6 +31,14 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: false
+          packages: ''
+
+      - name: Accept Android SDK licences
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Prepare Capacitor configuration
         run: |
@@ -38,8 +46,7 @@ jobs:
           {
             "name": "church-attendance-register",
             "version": "1.0.0",
-            "private": true,
-            "description": "Church Attendance Register Android App"
+            "private": true
           }
           EOF
 
@@ -51,11 +58,10 @@ jobs:
           }
           EOF
 
-      - name: Prepare application files
+      - name: Prepare web application
         run: |
           mkdir -p www
           cp index.html style.css app.js manifest.json service-worker.js church-register.svg www/
-
           sed -i 's#icons/church-register.svg#church-register.svg#g' www/manifest.json
           sed -i 's#./icons/church-register.svg#./church-register.svg#g' www/service-worker.js
 
