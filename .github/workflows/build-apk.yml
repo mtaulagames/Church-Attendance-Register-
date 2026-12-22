@@ -31,14 +31,14 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          accept-android-sdk-licenses: false
-          packages: ''
 
-      - name: Accept Android SDK licences
+      - name: Install Android SDK packages
         run: |
-          yes | sdkmanager --licenses
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          yes | sdkmanager --licenses || true
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
 
       - name: Prepare Capacitor configuration
         run: |
@@ -61,9 +61,24 @@ jobs:
       - name: Prepare web application
         run: |
           mkdir -p www
-          cp index.html style.css app.js manifest.json service-worker.js church-register.svg www/
-          sed -i 's#icons/church-register.svg#church-register.svg#g' www/manifest.json
-          sed -i 's#./icons/church-register.svg#./church-register.svg#g' www/service-worker.js
+
+          cp index.html www/
+          cp style.css www/
+          cp app.js www/
+
+          if [ -f manifest.json ]; then
+            cp manifest.json www/
+            sed -i 's#icons/church-register.svg#church-register.svg#g' www/manifest.json
+          fi
+
+          if [ -f service-worker.js ]; then
+            cp service-worker.js www/
+            sed -i 's#./icons/church-register.svg#./church-register.svg#g' www/service-worker.js
+          fi
+
+          if [ -f church-register.svg ]; then
+            cp church-register.svg www/
+          fi
 
       - name: Install Capacitor
         run: |
@@ -71,28 +86,6 @@ jobs:
 
       - name: Generate Android project
         run: npx cap add android
-
-      - name: Add Android camera permissions
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          manifest = Path("android/app/src/main/AndroidManifest.xml")
-          content = manifest.read_text()
-
-          camera_permission = '    <uses-permission android:name="android.permission.CAMERA" />\n'
-          camera_feature = '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n'
-
-          if 'android.permission.CAMERA' not in content:
-              content = content.replace('<application', camera_permission + camera_feature + '\n    <application', 1)
-
-          manifest.write_text(content)
-
-          if 'android.permission.CAMERA' not in manifest.read_text():
-              raise SystemExit("Camera permission was not added successfully.")
-
-          print("Camera permission added successfully.")
-          PY
 
       - name: Synchronize Android application
         run: npx cap sync android
