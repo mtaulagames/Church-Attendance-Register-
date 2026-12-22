@@ -72,6 +72,28 @@ jobs:
       - name: Generate Android project
         run: npx cap add android
 
+      - name: Add Android camera permissions
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          content = manifest.read_text()
+
+          camera_permission = '    <uses-permission android:name="android.permission.CAMERA" />\n'
+          camera_feature = '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n'
+
+          if 'android.permission.CAMERA' not in content:
+              content = content.replace('<application', camera_permission + camera_feature + '\n    <application', 1)
+
+          manifest.write_text(content)
+
+          if 'android.permission.CAMERA' not in manifest.read_text():
+              raise SystemExit("Camera permission was not added successfully.")
+
+          print("Camera permission added successfully.")
+          PY
+
       - name: Synchronize Android application
         run: npx cap sync android
 
