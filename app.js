@@ -4,7 +4,7 @@
 /* =====================================================
    CHURCH ATTENDANCE REGISTER
    Android + Web Application
-   Native file exports using Capacitor
+   Capacitor native file exports
 ===================================================== */
 
 const STORAGE_KEY = "CHURCH_ATTENDANCE_DATABASE_V1";
@@ -12,17 +12,22 @@ const ADMIN_KEY = "CHURCH_ATTENDANCE_ADMIN_V1";
 
 const $ = id => document.getElementById(id);
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => {
+  const d = new Date();
+  const offset = d.getTimezoneOffset() * 60000;
+  return new Date(d.getTime() - offset).toISOString().slice(0, 10);
+};
 
 let db = loadDatabase();
 let scanner = null;
 let scannerRunning = false;
 let scannerStarting = false;
+let scannerStopping = false;
 let currentQrMember = null;
 let reportData = [];
 let lastScan = { value: "", time: 0 };
-
 let nativeFilePlugins = null;
+let nativePluginPromise = null;
 
 /* =====================================================
    DATABASE
@@ -62,9 +67,8 @@ function loadDatabase() {
         ? parsed.attendance
         : []
     };
-
   } catch (error) {
-    console.error(error);
+    console.error("Database loading error:", error);
     return defaultDatabase();
   }
 }
@@ -73,10 +77,9 @@ function saveDatabase() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
     return true;
-
   } catch (error) {
-    showToast("Unable to save. Browser storage may be full.");
-    console.error(error);
+    console.error("Database saving error:", error);
+    showToast("Unable to save. Device storage may be full.");
     return false;
   }
 }
@@ -87,6 +90,8 @@ function loadAdmin() {
 
 function showToast(message) {
   const toast = $("toast");
+  if (!toast) return;
+
   toast.textContent = message;
   toast.classList.add("show");
 
@@ -94,7 +99,7 @@ function showToast(message) {
 
   showToast.timer = setTimeout(() => {
     toast.classList.remove("show");
-  }, 3000);
+  }, 3500);
 }
 
 function escapeHTML(value) {
@@ -110,7 +115,6 @@ function escapeHTML(value) {
 function makeMemberId() {
   const number = db.nextMemberNumber || 1;
   db.nextMemberNumber = number + 1;
-
   return "MEM-" + String(number).padStart(5, "0");
 }
 
@@ -130,8 +134,6 @@ function getMemberLocation(id) {
 
 /* =====================================================
    NATIVE FILE EXPORT SYSTEM
-   Android uses Capacitor Filesystem + Share.
-   Website uses normal browser downloads.
 ===================================================== */
 
 function isNativeApp() {
@@ -146,34 +148,38 @@ async function loadNativeFilePlugins() {
   if (!isNativeApp()) return null;
 
   if (nativeFilePlugins) return nativeFilePlugins;
+  if (nativePluginPromise) return nativePluginPromise;
 
-  try {
-    const [filesystemModule, shareModule] = await Promise.all([
-      import("https://esm.sh/@capacitor/filesystem@8"),
-      import("https://esm.sh/@capacitor/share@8")
-    ]);
+  nativePluginPromise = (async () => {
+    try {
+      const [filesystemModule, shareModule] = await Promise.all([
+        import("https://esm.sh/@capacitor/filesystem@8"),
+        import("https://esm.sh/@capacitor/share@8")
+      ]);
 
-    nativeFilePlugins = {
-      Filesystem: filesystemModule.Filesystem,
-      Share: shareModule.Share
-    };
+      const plugins = {
+        Filesystem: filesystemModule.Filesystem,
+        Share: shareModule.Share
+      };
 
-    if (
-      !nativeFilePlugins.Filesystem ||
-      !nativeFilePlugins.Share
-    ) {
-      throw new Error("Required Capacitor plugins unavailable.");
+      if (!plugins.Filesystem || !plugins.Share) {
+        throw new Error("Capacitor native plugins are unavailable.");
+      }
+
+      nativeFilePlugins = plugins;
+      return plugins;
+
+    } catch (error) {
+      console.error("Native plugin loading error:", error);
+      nativePluginPromise = null;
+
+      throw new Error(
+        "Android file services could not be loaded. Check the APK plugin installation and internet connection."
+      );
     }
+  })();
 
-    return nativeFilePlugins;
-
-  } catch (error) {
-    console.error("Native plugin loading failed:", error);
-
-    throw new Error(
-      "Could not load Android file export plugins. Check your internet connection and APK installation."
-    );
-  }
+  return nativePluginPromise;
 }
 
 function bytesToBase64(bytes) {
@@ -190,9 +196,7 @@ function bytesToBase64(bytes) {
 }
 
 function textToBase64(value) {
-  return bytesToBase64(
-    new TextEncoder().encode(value)
-  );
+  return bytesToBase64(new TextEncoder().encode(value));
 }
 
 function base64ToBlob(base64, mimeType) {
@@ -203,9 +207,7 @@ function base64ToBlob(base64, mimeType) {
     bytes[i] = binary.charCodeAt(i);
   }
 
-  return new Blob([bytes], {
-    type: mimeType
-  });
+  return new Blob([bytes], { type: mimeType });
 }
 
 async function exportFile(filename, base64, mimeType) {
@@ -224,39 +226,33 @@ async function exportFile(filename, base64, mimeType) {
         title: filename,
         text: "Church Attendance Register export",
         url: savedFile.uri,
-        dialogTitle: "Save or share file"
+        dialogTitle: "Save or share your file"
       });
 
+      showToast("File prepared for sharing.");
       return true;
     }
 
-    // Browser download
     const blob = base64ToBlob(base64, mimeType);
     const url = URL.createObjectURL(blob);
-
     const link = document.createElement("a");
+
     link.href = url;
     link.download = filename;
+    link.style.display = "none";
 
     document.body.appendChild(link);
     link.click();
     link.remove();
 
-    setTimeout(() => {
-      URL.revokeObjectURL(url);
-    }, 2000);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
 
     showToast("Download started.");
     return true;
 
   } catch (error) {
-    console.error("File export error:", error);
-
-    showToast(
-      "Export failed: " +
-      (error.message || "Please try again.")
-    );
-
+    console.error("Export error:", error);
+    showToast("Export failed: " + (error.message || "Please try again."));
     return false;
   }
 }
@@ -275,7 +271,6 @@ function showLogin() {
   $("loginForm").classList.toggle("hidden", !adminExists);
 
   $("loginChurchName").textContent = db.church.name;
-
   updateLogo();
 }
 
@@ -289,18 +284,14 @@ function showApplication() {
 }
 
 function setupAdmin() {
-  const pin = prompt(
-    "Create an administrator PIN (at least 4 digits):"
-  );
+  const pin = prompt("Create an administrator PIN (at least 4 digits):");
 
   if (!pin || !/^\d{4,}$/.test(pin)) {
     alert("Please enter a PIN containing at least 4 digits.");
     return;
   }
 
-  const confirmPin = prompt(
-    "Confirm your administrator PIN:"
-  );
+  const confirmPin = prompt("Confirm your administrator PIN:");
 
   if (pin !== confirmPin) {
     alert("PINs do not match.");
@@ -308,7 +299,6 @@ function setupAdmin() {
   }
 
   localStorage.setItem(ADMIN_KEY, pin);
-
   showToast("Administrator PIN created.");
   showLogin();
 }
@@ -318,20 +308,17 @@ $("setupAdminBtn").addEventListener("click", setupAdmin);
 $("loginForm").addEventListener("submit", event => {
   event.preventDefault();
 
-  const entered = $("adminPin").value;
-
-  if (entered === loadAdmin()) {
+  if ($("adminPin").value === loadAdmin()) {
     $("adminPin").value = "";
     showApplication();
-
   } else {
     $("loginMessage").textContent =
       "Incorrect PIN. Please try again.";
   }
 });
 
-$("logoutBtn").addEventListener("click", () => {
-  stopScanner();
+$("logoutBtn").addEventListener("click", async () => {
+  await stopScanner();
   showLogin();
 });
 
@@ -340,11 +327,8 @@ $("logoutBtn").addEventListener("click", () => {
 ===================================================== */
 
 function updateChurchDisplay() {
-  const name = db.church.name ||
-    "Church Attendance Register";
-
-  const subtitle = db.church.subtitle ||
-    "Attendance Management";
+  const name = db.church.name || "Church Attendance Register";
+  const subtitle = db.church.subtitle || "Attendance Management";
 
   $("topChurchName").textContent = name;
   $("topChurchSubtitle").textContent = subtitle;
@@ -374,7 +358,6 @@ function updateLogo() {
     : "✚";
 
   $("churchLogoPreview").src = logo;
-
   $("churchLogoPreview").classList.toggle("hidden", !logo);
   $("churchLogoPlaceholder").classList.toggle("hidden", !!logo);
 }
@@ -398,7 +381,6 @@ $("churchForm").addEventListener("submit", event => {
 
 $("churchLogoInput").addEventListener("change", event => {
   const file = event.target.files[0];
-
   if (!file) return;
 
   if (!file.type.startsWith("image/")) {
@@ -422,6 +404,7 @@ $("churchLogoInput").addEventListener("change", event => {
     }
   };
 
+  reader.onerror = () => showToast("Could not read logo file.");
   reader.readAsDataURL(file);
 });
 
@@ -433,7 +416,6 @@ $("removeChurchLogo").addEventListener("click", () => {
 
   saveDatabase();
   updateLogo();
-
   showToast("Logo removed.");
 });
 
@@ -451,14 +433,10 @@ function showPage(pageName) {
   });
 
   document.querySelectorAll(".nav-btn").forEach(button => {
-    button.classList.toggle(
-      "active",
-      button.dataset.page === pageName
-    );
+    button.classList.toggle("active", button.dataset.page === pageName);
   });
 
   const target = $("page-" + pageName);
-
   if (!target) return;
 
   target.classList.add("active");
@@ -473,9 +451,7 @@ function showPage(pageName) {
     settings: "Settings"
   };
 
-  $("pageTitle").textContent =
-    titles[pageName] || "Dashboard";
-
+  $("pageTitle").textContent = titles[pageName] || "Dashboard";
   $("sidebar").classList.remove("open");
 
   if (pageName === "scanner") updateSession();
@@ -483,24 +459,19 @@ function showPage(pageName) {
 }
 
 document.querySelectorAll(".nav-btn").forEach(button => {
-  button.addEventListener("click", () => {
-    showPage(button.dataset.page);
-  });
+  button.addEventListener("click", () => showPage(button.dataset.page));
 });
 
 $("menuToggle").addEventListener("click", () => {
   $("sidebar").classList.toggle("open");
 });
 
-$("todayLabel").textContent = new Date().toLocaleDateString(
-  undefined,
-  {
-    weekday: "long",
-    year: "numeric",
-    month: "long",
-    day: "numeric"
-  }
-);
+$("todayLabel").textContent = new Date().toLocaleDateString(undefined, {
+  weekday: "long",
+  year: "numeric",
+  month: "long",
+  day: "numeric"
+});
 
 /* =====================================================
    MEMBERS
@@ -516,7 +487,6 @@ function openMemberDialog(member = null) {
     $("memberName").value = member.name;
     $("memberPhone").value = member.phone || "";
     $("memberLocation").value = member.location;
-
   } else {
     $("memberDialogTitle").textContent = "Add Member";
   }
@@ -524,17 +494,9 @@ function openMemberDialog(member = null) {
   $("memberDialog").showModal();
 }
 
-$("addMemberBtn").addEventListener("click", () => {
-  openMemberDialog();
-});
-
-$("closeMemberDialog").addEventListener("click", () => {
-  $("memberDialog").close();
-});
-
-$("cancelMemberDialog").addEventListener("click", () => {
-  $("memberDialog").close();
-});
+$("addMemberBtn").addEventListener("click", () => openMemberDialog());
+$("closeMemberDialog").addEventListener("click", () => $("memberDialog").close());
+$("cancelMemberDialog").addEventListener("click", () => $("memberDialog").close());
 
 $("memberForm").addEventListener("submit", event => {
   event.preventDefault();
@@ -556,7 +518,6 @@ $("memberForm").addEventListener("submit", event => {
     member.name = name;
     member.phone = phone;
     member.location = location;
-
   } else {
     db.members.push({
       id: makeMemberId(),
@@ -570,7 +531,6 @@ $("memberForm").addEventListener("submit", event => {
   if (saveDatabase()) {
     $("memberDialog").close();
     refreshAll();
-
     showToast(id ? "Member updated." : "Member registered.");
   }
 });
@@ -579,12 +539,8 @@ function renderMembers() {
   const search = $("memberSearch").value.toLowerCase();
 
   const members = db.members.filter(member =>
-    [
-      member.id,
-      member.name,
-      member.phone,
-      member.location
-    ].join(" ").toLowerCase().includes(search)
+    [member.id, member.name, member.phone, member.location]
+      .join(" ").toLowerCase().includes(search)
   );
 
   $("membersTable").innerHTML = members.map(member => `
@@ -608,17 +564,13 @@ $("membersTable").addEventListener("click", event => {
   const editId = event.target.dataset.edit;
   const deleteId = event.target.dataset.delete;
 
-  if (editId) {
-    openMemberDialog(getMember(editId));
-  }
+  if (editId) openMemberDialog(getMember(editId));
 
   if (deleteId) {
     const member = getMember(deleteId);
     if (!member) return;
 
-    if (!confirm(
-      `Delete ${member.name}? Their attendance history will remain.`
-    )) return;
+    if (!confirm(`Delete ${member.name}? Their attendance history will remain.`)) return;
 
     db.members = db.members.filter(item => item.id !== deleteId);
 
@@ -639,8 +591,7 @@ function createQr(element, value, size = 130) {
   element.innerHTML = "";
 
   if (!window.QRCode) {
-    element.textContent =
-      "QR library unavailable. Connect to the internet.";
+    element.textContent = "QR library unavailable. Connect to the internet.";
     return;
   }
 
@@ -656,11 +607,8 @@ function renderQrCodes() {
   const search = $("qrSearch").value.toLowerCase();
 
   const members = db.members.filter(member =>
-    [
-      member.id,
-      member.name,
-      member.location
-    ].join(" ").toLowerCase().includes(search)
+    [member.id, member.name, member.location]
+      .join(" ").toLowerCase().includes(search)
   );
 
   $("qrGrid").innerHTML = "";
@@ -678,7 +626,6 @@ function renderQrCodes() {
     name.textContent = member.name;
     id.textContent = member.id;
     location.textContent = member.location;
-
     button.textContent = "View / Print";
     button.className = "btn primary";
 
@@ -687,9 +634,7 @@ function renderQrCodes() {
 
     createQr(qr, member.id, 130);
 
-    button.addEventListener("click", () => {
-      openQrDialog(member.id);
-    });
+    button.addEventListener("click", () => openQrDialog(member.id));
   });
 }
 
@@ -701,21 +646,14 @@ function openQrDialog(id) {
 
   $("qrDialogName").textContent = member.name;
   $("largeQrId").textContent = member.id;
-
   createQr($("largeQr"), member.id, 220);
 
   $("qrDialog").showModal();
 }
 
 $("qrSearch").addEventListener("input", renderQrCodes);
-
-$("closeQrDialog").addEventListener("click", () => {
-  $("qrDialog").close();
-});
-
-$("closeQrDialog2").addEventListener("click", () => {
-  $("qrDialog").close();
-});
+$("closeQrDialog").addEventListener("click", () => $("qrDialog").close());
+$("closeQrDialog2").addEventListener("click", () => $("qrDialog").close());
 
 $("printSingleQr").addEventListener("click", () => {
   if (!currentQrMember) return;
@@ -723,11 +661,7 @@ $("printSingleQr").addEventListener("click", () => {
   const canvas = $("largeQr").querySelector("canvas");
   const image = $("largeQr").querySelector("img");
 
-  const src = image
-    ? image.src
-    : canvas
-      ? canvas.toDataURL()
-      : "";
+  const src = image ? image.src : canvas ? canvas.toDataURL() : "";
 
   if (!src) {
     showToast("QR code is not ready.");
@@ -751,6 +685,13 @@ $("printAllQR").addEventListener("click", () => {
     return;
   }
 
+  const win = window.open("", "_blank");
+
+  if (!win) {
+    showToast("Allow pop-ups to print QR codes.");
+    return;
+  }
+
   const cards = db.members.map(member => `
     <div class="print-qr">
       <h3>${escapeHTML(member.name)}</h3>
@@ -760,17 +701,12 @@ $("printAllQR").addEventListener("click", () => {
     </div>
   `).join("");
 
-  const win = window.open("", "_blank");
-
-  if (!win) {
-    showToast("Allow pop-ups to print QR codes.");
-    return;
-  }
-
   win.document.write(`
+    <!DOCTYPE html>
     <html>
     <head>
       <title>Member QR Codes</title>
+      <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"><\/script>
       <style>
         body{font-family:Arial;text-align:center}
         .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
@@ -782,27 +718,21 @@ $("printAllQR").addEventListener("click", () => {
     <body>
       <h1>${escapeHTML(db.church.name)}</h1>
       <div class="grid">${cards}</div>
+      <script>
+        document.querySelectorAll("[data-qr]").forEach(node => {
+          new QRCode(node,{
+            text:node.dataset.qr,
+            width:120,
+            height:120
+          });
+        });
+        window.onload=()=>setTimeout(()=>window.print(),700);
+      <\/script>
     </body>
     </html>
   `);
 
-  db.members.forEach(member => {
-    const node = win.document.querySelector(
-      `[data-qr="${member.id}"]`
-    );
-
-    if (node && win.QRCode) {
-      new win.QRCode(node, {
-        text: member.id,
-        width: 120,
-        height: 120
-      });
-    }
-  });
-
   win.document.close();
-
-  setTimeout(() => win.print(), 1200);
 });
 
 /* =====================================================
@@ -816,20 +746,17 @@ function getSessionKey() {
   const date = $("serviceDate").value;
 
   if (!service || !date) return "";
-
   return `${date} | ${service}`;
 }
 
 function updateSession() {
   const key = getSessionKey();
 
-  $("sessionKeyPreview").textContent =
-    key || "Enter service and date";
+  $("sessionKeyPreview").textContent = key || "Enter service and date";
 
   const entries = getSessionEntries();
 
-  $("sessionCount").textContent =
-    `${entries.length} present`;
+  $("sessionCount").textContent = `${entries.length} present`;
 
   $("sessionAttendance").innerHTML = entries.map(entry => `
     <tr>
@@ -842,7 +769,6 @@ function updateSession() {
 
 function getSessionEntries() {
   const key = getSessionKey();
-
   if (!key) return [];
 
   return db.attendance.filter(entry =>
@@ -866,7 +792,7 @@ function recordAttendance(rawValue) {
   }
 
   const member = db.members.find(item =>
-    item.id.toUpperCase() === value
+    String(item.id).toUpperCase() === value
   );
 
   if (!member) {
@@ -881,10 +807,7 @@ function recordAttendance(rawValue) {
   );
 
   if (duplicate) {
-    showToast(
-      `${member.name} is already recorded for this service.`
-    );
-
+    showToast(`${member.name} is already recorded for this service.`);
     updateSession();
     return false;
   }
@@ -892,8 +815,7 @@ function recordAttendance(rawValue) {
   const now = new Date();
 
   db.attendance.push({
-    id: "ATT-" + Date.now() + "-" +
-      Math.floor(Math.random() * 1000),
+    id: "ATT-" + Date.now() + "-" + Math.floor(Math.random() * 1000),
     memberId: member.id,
     service,
     date,
@@ -903,11 +825,9 @@ function recordAttendance(rawValue) {
 
   if (saveDatabase()) {
     showToast(`Attendance recorded: ${member.name}`);
-
     updateSession();
     refreshDashboard();
     renderRecords();
-
     return true;
   }
 
@@ -917,9 +837,7 @@ function recordAttendance(rawValue) {
 $("manualScanForm").addEventListener("submit", event => {
   event.preventDefault();
 
-  const value = $("manualQrValue").value;
-
-  if (recordAttendance(value)) {
+  if (recordAttendance($("manualQrValue").value)) {
     $("manualQrValue").value = "";
   }
 });
@@ -937,49 +855,34 @@ function getCameraErrorMessage(error) {
     name === "PermissionDeniedError" ||
     name === "SecurityError"
   ) {
-    return "Camera permission denied. Allow camera access for this app in Android settings.";
+    return "Camera permission denied. Allow camera access in Android settings.";
   }
 
-  if (
-    name === "NotFoundError" ||
-    name === "DevicesNotFoundError"
-  ) {
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
     return "No camera was found on this device.";
   }
 
-  if (
-    name === "NotReadableError" ||
-    name === "TrackStartError"
-  ) {
-    return "The camera is busy or being used by another application. Close other camera apps and try again.";
+  if (name === "NotReadableError" || name === "TrackStartError") {
+    return "Camera is busy. Close other camera applications and try again.";
   }
 
-  if (
-    name === "OverconstrainedError" ||
-    name === "ConstraintNotSatisfiedError"
-  ) {
-    return "The selected camera does not support the requested settings. Try again.";
+  if (name === "OverconstrainedError") {
+    return "The selected camera does not support the requested settings.";
   }
 
-  if (
-    message.includes("permission") ||
-    message.includes("denied")
-  ) {
+  if (message.includes("permission") || message.includes("denied")) {
     return "Camera permission was denied. Allow camera access for this app.";
   }
 
-  if (
-    message.includes("secure") ||
-    message.includes("https")
-  ) {
-    return "Camera access requires a secure HTTPS connection.";
+  if (message.includes("secure") || message.includes("https")) {
+    return "Camera access requires a secure connection.";
   }
 
   return "Could not start camera. Check camera permission and try again.";
 }
 
 async function startScanner() {
-  if (scannerRunning || scannerStarting) return;
+  if (scannerRunning || scannerStarting || scannerStopping) return;
 
   if (!getSessionKey()) {
     showToast("Enter service name and date first.");
@@ -987,18 +890,8 @@ async function startScanner() {
   }
 
   if (!window.Html5Qrcode) {
-    $("scannerStatus").textContent =
-      "QR scanner library is unavailable. Connect to the internet and try again.";
-
+    $("scannerStatus").textContent = "QR scanner library is unavailable.";
     showToast("Scanner library unavailable. Connect to the internet.");
-    return;
-  }
-
-  if (window.isSecureContext === false) {
-    $("scannerStatus").textContent =
-      "Camera access requires a secure HTTPS connection.";
-
-    showToast("Open the app using its HTTPS address.");
     return;
   }
 
@@ -1007,38 +900,26 @@ async function startScanner() {
     typeof navigator.mediaDevices.getUserMedia !== "function"
   ) {
     $("scannerStatus").textContent =
-      "This application cannot access the camera. Check Android app camera permissions.";
-
-    showToast("Camera access is unavailable in this app.");
+      "Camera access is unavailable. Check Android camera permissions.";
+    showToast("Camera access is unavailable.");
     return;
   }
 
   scannerStarting = true;
-
-  $("scannerStatus").textContent =
-    "Requesting camera permission...";
+  $("scannerStatus").textContent = "Requesting camera permission...";
 
   let permissionStream = null;
 
   try {
-    permissionStream =
-      await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: {
-            ideal: "environment"
-          }
-        },
-        audio: false
-      });
-
-    permissionStream.getTracks().forEach(track => {
-      track.stop();
+    permissionStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" } },
+      audio: false
     });
 
+    permissionStream.getTracks().forEach(track => track.stop());
     permissionStream = null;
 
-    $("scannerStatus").textContent =
-      "Detecting available cameras...";
+    $("scannerStatus").textContent = "Detecting available cameras...";
 
     let selectedCamera = null;
 
@@ -1051,30 +932,21 @@ async function startScanner() {
             /back|rear|environment|world/i.test(camera.label)
           ) || cameras[cameras.length - 1];
       }
-
     } catch (cameraError) {
-      console.warn(
-        "Could not enumerate cameras:",
-        cameraError
-      );
+      console.warn("Camera enumeration:", cameraError);
     }
 
     scanner = new Html5Qrcode("reader");
 
     $("scannerStatus").textContent = "Starting camera...";
 
-    const cameraConfig = selectedCamera
-      ? selectedCamera.id
-      : { facingMode: "environment" };
-
     await scanner.start(
-      cameraConfig,
+      selectedCamera
+        ? selectedCamera.id
+        : { facingMode: "environment" },
       {
         fps: 10,
-        qrbox: {
-          width: 230,
-          height: 230
-        }
+        qrbox: { width: 230, height: 230 }
       },
       decodedText => {
         const now = Date.now();
@@ -1082,15 +954,9 @@ async function startScanner() {
         if (
           decodedText === lastScan.value &&
           now - lastScan.time < 3000
-        ) {
-          return;
-        }
+        ) return;
 
-        lastScan = {
-          value: decodedText,
-          time: now
-        };
-
+        lastScan = { value: decodedText, time: now };
         recordAttendance(decodedText);
       },
       () => {}
@@ -1099,33 +965,29 @@ async function startScanner() {
     scannerRunning = true;
 
     $("scannerStatus").textContent =
-      "Camera scanner is running. Point the camera at a member QR code.";
+      "Scanner running. Point the camera at a member QR code.";
 
   } catch (error) {
     console.error("Camera scanner error:", error);
 
     if (permissionStream) {
-      permissionStream.getTracks().forEach(track => {
-        track.stop();
-      });
+      permissionStream.getTracks().forEach(track => track.stop());
     }
 
     if (scanner) {
       try {
         await scanner.clear();
       } catch (clearError) {
-        console.warn("Scanner cleanup error:", clearError);
+        console.warn("Scanner cleanup:", clearError);
       }
     }
 
     scanner = null;
     scannerRunning = false;
 
-    const errorMessage = getCameraErrorMessage(error);
-
-    $("scannerStatus").textContent = errorMessage;
-
-    showToast("Camera could not start. Check camera permission.");
+    const message = getCameraErrorMessage(error);
+    $("scannerStatus").textContent = message;
+    showToast(message);
 
   } finally {
     scannerStarting = false;
@@ -1133,9 +995,11 @@ async function startScanner() {
 }
 
 async function stopScanner() {
+  if (scannerStopping) return;
+
   if (scannerStarting) {
     $("scannerStatus").textContent =
-      "Camera is still starting. Please wait before stopping.";
+      "Camera is starting. Please wait before stopping.";
     return;
   }
 
@@ -1145,6 +1009,8 @@ async function stopScanner() {
     return;
   }
 
+  scannerStopping = true;
+
   try {
     if (scannerRunning) {
       await scanner.stop();
@@ -1153,12 +1019,12 @@ async function stopScanner() {
     await scanner.clear();
 
   } catch (error) {
-    console.error("Error stopping scanner:", error);
+    console.error("Scanner stop error:", error);
 
   } finally {
     scannerRunning = false;
     scanner = null;
-
+    scannerStopping = false;
     $("scannerStatus").textContent = "Scanner is stopped.";
   }
 }
@@ -1171,9 +1037,7 @@ $("stopScanner").addEventListener("click", stopScanner);
 ===================================================== */
 
 function getTodayEntries() {
-  return db.attendance.filter(entry =>
-    entry.date === today()
-  );
+  return db.attendance.filter(entry => entry.date === today());
 }
 
 function buildLocationSummary(entries) {
@@ -1182,10 +1046,7 @@ function buildLocationSummary(entries) {
   entries.forEach(entry => {
     const location = getMemberLocation(entry.memberId);
 
-    if (!counts[location]) {
-      counts[location] = new Set();
-    }
-
+    if (!counts[location]) counts[location] = new Set();
     counts[location].add(entry.memberId);
   });
 
@@ -1202,8 +1063,7 @@ function renderLocationSummary(containerId, entries) {
   const summary = buildLocationSummary(entries);
 
   if (!summary.length) {
-    container.innerHTML =
-      "<p>No attendance recorded for this period.</p>";
+    container.innerHTML = "<p>No attendance recorded for this period.</p>";
     return;
   }
 
@@ -1228,22 +1088,15 @@ function refreshDashboard() {
   $("statEntries").textContent = db.attendance.length;
 
   const rate = db.members.length
-    ? Math.round(
-        (uniqueToday.size / db.members.length) * 100
-      )
+    ? Math.round(uniqueToday.size / db.members.length * 100)
     : 0;
 
   $("statRate").textContent = rate + "%";
 
-  renderLocationSummary(
-    "dashboardLocationSummary",
-    todayEntries
-  );
+  renderLocationSummary("dashboardLocationSummary", todayEntries);
 
   const recent = [...db.attendance]
-    .sort((a, b) =>
-      new Date(b.timestamp) - new Date(a.timestamp)
-    )
+    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
     .slice(0, 10);
 
   $("recentAttendance").innerHTML = recent.map(entry => `
@@ -1282,9 +1135,7 @@ function filteredRecords() {
         (!from || entry.date >= from) &&
         (!to || entry.date <= to);
     })
-    .sort((a, b) =>
-      new Date(b.timestamp) - new Date(a.timestamp)
-    );
+    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
 }
 
 function renderRecords() {
@@ -1299,9 +1150,7 @@ function renderRecords() {
       <td>${escapeHTML(entry.date)}</td>
       <td>${escapeHTML(entry.time)}</td>
       <td>
-        <button class="table-action delete" data-remove-entry="${escapeHTML(entry.id)}">
-          Delete
-        </button>
+        <button class="table-action delete" data-remove-entry="${escapeHTML(entry.id)}">Delete</button>
       </td>
     </tr>
   `).join("");
@@ -1315,20 +1164,16 @@ $("clearRecordFilters").addEventListener("click", () => {
   $("recordSearch").value = "";
   $("recordFrom").value = "";
   $("recordTo").value = "";
-
   renderRecords();
 });
 
 $("recordsTable").addEventListener("click", event => {
   const id = event.target.dataset.removeEntry;
-
   if (!id) return;
 
   if (!confirm("Delete this attendance entry?")) return;
 
-  db.attendance = db.attendance.filter(
-    entry => entry.id !== id
-  );
+  db.attendance = db.attendance.filter(entry => entry.id !== id);
 
   if (saveDatabase()) {
     refreshAll();
@@ -1351,13 +1196,8 @@ function generateReport() {
     (!service || entry.service === service)
   );
 
-  const unique = new Set(
-    reportData.map(entry => entry.memberId)
-  );
-
-  const services = new Set(
-    reportData.map(entry => entry.service)
-  );
+  const unique = new Set(reportData.map(entry => entry.memberId));
+  const services = new Set(reportData.map(entry => entry.service));
 
   $("reportEntries").textContent = reportData.length;
   $("reportUnique").textContent = unique.size;
@@ -1367,10 +1207,7 @@ function generateReport() {
     ? `${from || "..."} to ${to || "..."}`
     : "All dates";
 
-  renderLocationSummary(
-    "reportLocationSummary",
-    reportData
-  );
+  renderLocationSummary("reportLocationSummary", reportData);
 
   $("reportTable").innerHTML = reportData.map(entry => `
     <tr>
@@ -1414,9 +1251,7 @@ function reportHead() {
 
 $("exportExcel").addEventListener("click", async () => {
   if (!window.XLSX) {
-    showToast(
-      "Excel library unavailable. Connect to the internet."
-    );
+    showToast("Excel library unavailable. Check internet connection.");
     return;
   }
 
@@ -1439,17 +1274,8 @@ $("exportExcel").addEventListener("click", async () => {
       ])
     ]);
 
-    XLSX.utils.book_append_sheet(
-      workbook,
-      reportSheet,
-      "Attendance"
-    );
-
-    XLSX.utils.book_append_sheet(
-      workbook,
-      locationSheet,
-      "By Location"
-    );
+    XLSX.utils.book_append_sheet(workbook, reportSheet, "Attendance");
+    XLSX.utils.book_append_sheet(workbook, locationSheet, "By Location");
 
     const base64 = XLSX.write(workbook, {
       bookType: "xlsx",
@@ -1474,9 +1300,7 @@ $("exportExcel").addEventListener("click", async () => {
 
 $("exportPdf").addEventListener("click", async () => {
   if (!window.jspdf) {
-    showToast(
-      "PDF library unavailable. Connect to the internet."
-    );
+    showToast("PDF library unavailable. Check internet connection.");
     return;
   }
 
@@ -1488,21 +1312,13 @@ $("exportPdf").addEventListener("click", async () => {
     doc.text(db.church.name, 14, 17);
 
     doc.setFontSize(10);
-
-    doc.text(
-      "Attendance Report: " +
-      $("reportPeriod").textContent,
-      14,
-      25
-    );
+    doc.text("Attendance Report: " + $("reportPeriod").textContent, 14, 25);
 
     doc.autoTable({
       startY: 32,
       head: reportHead(),
       body: reportRows(),
-      styles: {
-        fontSize: 8
-      }
+      styles: { fontSize: 8 }
     });
 
     const y = doc.lastAutoTable.finalY + 12;
@@ -1512,24 +1328,16 @@ $("exportPdf").addEventListener("click", async () => {
 
     doc.autoTable({
       startY: y + 5,
-      head: [[
-        "Location",
-        "Unique Members Present"
-      ]],
+      head: [["Location", "Unique Members Present"]],
       body: buildLocationSummary(reportData).map(item => [
         item.location,
         item.count
       ]),
-      styles: {
-        fontSize: 9
-      }
+      styles: { fontSize: 9 }
     });
 
     const dataUri = doc.output("datauristring");
-
-    const base64 = dataUri.substring(
-      dataUri.indexOf(",") + 1
-    );
+    const base64 = dataUri.substring(dataUri.indexOf(",") + 1);
 
     await exportFile(
       "Church_Attendance_Report.pdf",
@@ -1548,7 +1356,6 @@ $("exportPdf").addEventListener("click", async () => {
 ===================================================== */
 
 $("printReport").addEventListener("click", () => {
-  showPage("reports");
   window.print();
 });
 
@@ -1558,14 +1365,7 @@ $("printReport").addEventListener("click", () => {
 
 $("exportRecordsCsv").addEventListener("click", async () => {
   const rows = [
-    [
-      "Member ID",
-      "Member",
-      "Location",
-      "Service",
-      "Date",
-      "Time"
-    ],
+    ["Member ID", "Member", "Location", "Service", "Date", "Time"],
     ...filteredRecords().map(entry => [
       entry.memberId,
       getMemberName(entry.memberId),
@@ -1582,11 +1382,9 @@ $("exportRecordsCsv").addEventListener("click", async () => {
     ).join(",")
   ).join("\r\n");
 
-  const base64 = textToBase64("\uFEFF" + csv);
-
   await exportFile(
     "Church_Attendance_Records.csv",
-    base64,
+    textToBase64("\uFEFF" + csv),
     "text/csv;charset=utf-8"
   );
 });
@@ -1619,7 +1417,6 @@ function printHtml(content) {
   `);
 
   win.document.close();
-
   setTimeout(() => win.print(), 500);
 }
 
@@ -1644,9 +1441,7 @@ $("pinForm").addEventListener("submit", event => {
   }
 
   localStorage.setItem(ADMIN_KEY, newPin);
-
   $("pinForm").reset();
-
   showToast("Administrator PIN changed.");
 });
 
@@ -1662,12 +1457,9 @@ $("backupBtn").addEventListener("click", async () => {
       database: db
     };
 
-    const json = JSON.stringify(backup, null, 2);
-    const base64 = textToBase64(json);
-
     await exportFile(
       "Church_Attendance_Backup_" + today() + ".json",
-      base64,
+      textToBase64(JSON.stringify(backup, null, 2)),
       "application/json"
     );
 
@@ -1683,7 +1475,6 @@ $("backupBtn").addEventListener("click", async () => {
 
 $("restoreFile").addEventListener("change", event => {
   const file = event.target.files[0];
-
   if (!file) return;
 
   const reader = new FileReader();
@@ -1701,9 +1492,7 @@ $("restoreFile").addEventListener("change", event => {
         throw new Error("Invalid backup format");
       }
 
-      if (!confirm(
-        "Restore this backup? Current application data will be replaced."
-      )) {
+      if (!confirm("Restore this backup? Current application data will be replaced.")) {
         return;
       }
 
@@ -1713,23 +1502,28 @@ $("restoreFile").addEventListener("change", event => {
         church: {
           ...defaultDatabase().church,
           ...(restored.church || {})
-        }
+        },
+        members: restored.members,
+        attendance: restored.attendance
       };
 
       if (saveDatabase()) {
         refreshAll();
         updateChurchDisplay();
-
         showToast("Backup restored successfully.");
       }
 
     } catch (error) {
-      console.error(error);
+      console.error("Restore error:", error);
       showToast("Invalid backup file.");
-
     } finally {
       $("restoreFile").value = "";
     }
+  };
+
+  reader.onerror = () => {
+    showToast("Could not read backup file.");
+    $("restoreFile").value = "";
   };
 
   reader.readAsText(file);
@@ -1783,9 +1577,7 @@ function refreshAll() {
     ).join("");
 
   $("reportService").value =
-    services.includes(currentService)
-      ? currentService
-      : "";
+    services.includes(currentService) ? currentService : "";
 
   generateReport();
 }
