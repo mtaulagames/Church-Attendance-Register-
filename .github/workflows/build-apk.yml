@@ -28,7 +28,7 @@ jobs:
           node-version: 22
 
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
@@ -37,14 +37,9 @@ jobs:
         run: |
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
-
-          echo "Android SDK location:"
-          echo "$ANDROID_HOME"
 
           if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            echo "ERROR: Android SDK manager was not found."
-            find "$ANDROID_HOME/cmdline-tools" -name sdkmanager
+            echo "Android SDK manager not found."
             exit 1
           fi
 
@@ -85,31 +80,71 @@ jobs:
 
           cp index.html www/
           cp style.css www/
-          cp app.js www/
 
           if [ -f manifest.json ]; then
             cp manifest.json www/
-            sed -i 's#icons/church-register.svg#church-register.svg#g' www/manifest.json
           fi
 
           if [ -f service-worker.js ]; then
             cp service-worker.js www/
-            sed -i 's#./icons/church-register.svg#./church-register.svg#g' www/service-worker.js
           fi
 
           if [ -f church-register.svg ]; then
             cp church-register.svg www/
           fi
 
-      - name: Install Capacitor
+      - name: Install Capacitor and native plugins
         run: |
-          npm install @capacitor/core@^8 @capacitor/cli@^8 @capacitor/android@^8
+          npm install \
+            @capacitor/core@^8 \
+            @capacitor/cli@^8 \
+            @capacitor/android@^8 \
+            @capacitor/filesystem@^8 \
+            @capacitor/share@^8 \
+            esbuild
+
+      - name: Bundle application JavaScript
+        run: |
+          npx esbuild app.js \
+            --bundle \
+            --platform=browser \
+            --format=iife \
+            --target=es2020 \
+            --outfile=www/app.js
 
       - name: Generate Android project
         run: npx cap add android
 
+      - name: Configure Android camera permission
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path("android/app/src/main/AndroidManifest.xml")
+          content = path.read_text()
+
+          permission = '<uses-permission android:name="android.permission.CAMERA" />'
+
+          if permission not in content:
+              content = re.sub(
+                  r'(<manifest\b[^>]*>)',
+                  r'\1\n    ' + permission,
+                  content,
+                  count=1
+              )
+
+          path.write_text(content)
+          print("Camera permission configured.")
+          PY
+
       - name: Synchronize Android application
         run: npx cap sync android
+
+      - name: Verify Android configuration
+        run: |
+          grep -n "android.permission.CAMERA" \
+            android/app/src/main/AndroidManifest.xml
 
       - name: Build Android APK
         run: |
